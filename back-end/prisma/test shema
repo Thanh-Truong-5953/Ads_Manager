@@ -1,0 +1,174 @@
+// file: schema.prisma
+
+// 1. Cấu hình Database
+// Thay thế 'postgresql', 'mysql', 'sqlite', 'sqlserver', 'mongodb' tùy theo database bạn dùng
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// 2. Cấu hình Prisma Client
+generator client {
+  provider = "prisma-client-js"
+}
+
+// ====================================================================
+// Định nghĩa các Models (Bảng) và Quan hệ
+// ====================================================================
+
+// Bảng 1: users
+model User {
+  id            Int            @id @default(autoincrement()) @map("id")
+  name          String?
+  email         String         @unique
+  password_hash String
+  role          String?
+  updated_at    DateTime       @updatedAt
+
+  // Mối quan hệ: Một User có thể quản lý nhiều Client
+  clients       Client[]
+
+  // Mối quan hệ: User có thể được liên kết với Ad Accounts (nếu đây là mối quan hệ N:1 hoặc 1:N)
+  // Giả định: Trường 'user_id' được thêm vào AdAccount
+  adAccounts    AdAccount[]
+
+  @@map("users")
+}
+
+---
+
+// Bảng 2: clients
+model Client {
+  id            Int            @id @default(autoincrement()) @map("id")
+  name          String
+  contact_info  String?
+  company       String?
+  created_at    DateTime       @default(now())
+
+  // Mối quan hệ: Foreign Key để liên kết Client với User quản lý
+  // Giả định: Mối quan hệ là N:1 (Nhiều Clients thuộc về 1 User)
+  user_id       Int?
+  user          User?          @relation(fields: [user_id], references: [id])
+
+  // Mối quan hệ 1:N với ad_accounts
+  ad_accounts   AdAccount[]
+  
+  // Mối quan hệ 1:N với payments (Client Payments)
+  payments_client ClientPayment[]
+
+  @@map("clients")
+}
+
+---
+
+// Bảng 3: ad_accounts
+model AdAccount {
+  id             Int             @id @default(autoincrement()) @map("id")
+  name           String?
+  account_name   String
+  account_id     String          @unique // ID tài khoản từ nền tảng quảng cáo
+  access_token   String
+  created_at     DateTime        @default(now())
+
+  // Mối quan hệ N:1 với clients (client_id (FK) -> clients.id)
+  client_id      Int
+  client         Client          @relation(fields: [client_id], references: [id])
+
+  // Mối quan hệ N:1 với users (Thêm trường user_id nếu muốn biết ai là người quản lý chính)
+  user_id        Int?
+  user           User?           @relation(fields: [user_id], references: [id])
+
+  // Mối quan hệ 1:N với campaigns
+  campaigns      Campaign[]
+
+  // Mối quan hệ 1:N với payments (Ad Account Payments)
+  payments_ad    AdAccountPayment[]
+
+  // Mối quan hệ 1:N với metrics (theo sơ đồ FK trỏ đến ad_accounts.id)
+  metrics        Metric[]
+
+  @@map("ad_accounts")
+}
+
+---
+
+// Bảng 4: campaigns
+model Campaign {
+  id            Int             @id @default(autoincrement()) @map("id")
+  date          DateTime        @db.Date // Có thể cần thay đổi nếu 'date' là ngày của bản ghi
+  iceounid      String          @unique // ID chiến dịch từ nền tảng quảng cáo
+  impressions   BigInt?
+  clicks        BigInt?
+  spend         Decimal?        @db.Decimal(10, 2)
+  conversions   Int?
+  revenue       Decimal?        @db.Decimal(10, 2)
+  paid_at       DateTime?
+
+  // Mối quan hệ N:1 với ad_accounts (ad_id (FK) -> ad_accounts.id)
+  ad_id         Int             @map("ad_id")
+  ad_account    AdAccount       @relation(fields: [ad_id], references: [id])
+
+  // Mối quan hệ 1:N với metrics (Giả định theo mũi tên trong sơ đồ)
+  metrics       Metric[] 
+
+  @@map("campaigns")
+}
+
+---
+
+// Bảng 5: metrics
+model Metric {
+  id            Int             @id @default(autoincrement()) @map("id")
+  date          DateTime        @db.Date
+  impressions   BigInt?
+  clicks        BigInt?
+  spend         Decimal?        @db.Decimal(10, 2)
+  conversions   Int?
+  paid_at       DateTime?
+
+  // LƯU Ý MÂU THUẪN: Sơ đồ hiển thị FK là ad_id, nhưng mũi tên từ campaigns. 
+  // Ta sẽ tạo 2 FK để có thể truy vấn từ cả 2 cấp.
+  
+  // FK 1: Liên kết với Ad Account (theo tên cột trên sơ đồ)
+  ad_id         Int             @map("ad_id")
+  ad_account    AdAccount       @relation(fields: [ad_id], references: [id])
+
+  // FK 2: Liên kết với Campaign (theo mũi tên trong sơ đồ)
+  campaign_id   Int?
+  campaign      Campaign?       @relation(fields: [campaign_id], references: [id])
+
+  @@map("metrics")
+}
+
+---
+
+// Bảng 6: payments (Liên kết với ad_accounts) -> Đổi tên thành AdAccountPayment
+model AdAccountPayment {
+  id            Int             @id @default(autoincrement()) @map("id")
+  amount        Decimal         @db.Decimal(10, 2)
+  method        String?
+  status        String?
+
+  // Mối quan hệ N:1 với ad_accounts (client_id (FK) -> ad_accounts.id)
+  client_id     Int             @map("client_id")
+  ad_account    AdAccount       @relation(fields: [client_id], references: [id])
+
+  @@map("ad_account_payments")
+}
+
+---
+
+// Bảng 7: payments (Liên kết với clients) -> Đổi tên thành ClientPayment để phân biệt
+model ClientPayment {
+  id            Int             @id @default(autoincrement()) @map("id")
+  // Giả định thêm các cột như amount, method, status
+  amount        Decimal         @db.Decimal(10, 2)
+  method        String?
+  status        String?
+
+  // Mối quan hệ N:1 với clients (client_id (FK) -> clients.id)
+  client_id     Int             @map("client_id")
+  client        Client          @relation(fields: [client_id], references: [id])
+
+  @@map("client_payments")
+}
